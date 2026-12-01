@@ -318,11 +318,32 @@ fn span_starts_in_title_case(span: &str) -> bool {
 }
 
 pub fn transcript_has_punctuation_standing_in_for_a_word(text: &str) -> bool {
-    text.split_whitespace().any(|token| {
-        token
-            .chars()
-            .all(|character| matches!(character, '.' | ',' | '?' | '!' | ';' | ':'))
-    })
+    text.split_whitespace().any(token_is_only_punctuation)
+}
+
+pub fn without_stray_punctuation_after_a_finished_sentence(text: &str) -> String {
+    let mut tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut stray_count = 0;
+    while tokens.len() > stray_count + 1
+        && token_is_only_punctuation(tokens[tokens.len() - 1 - stray_count])
+    {
+        stray_count += 1;
+    }
+    if stray_count == 0 {
+        return text.to_string();
+    }
+    let last_word = tokens[tokens.len() - 1 - stray_count];
+    if !last_word.ends_with(['.', '?', '!']) {
+        return text.to_string();
+    }
+    tokens.truncate(tokens.len() - stray_count);
+    tokens.join(" ")
+}
+
+fn token_is_only_punctuation(token: &str) -> bool {
+    token
+        .chars()
+        .all(|character| matches!(character, '.' | ',' | '?' | '!' | ';' | ':'))
 }
 
 pub fn transcript_is_a_whisper_blank_phrase(text: &str) -> bool {
@@ -451,8 +472,9 @@ mod tests {
         live_preview_only_adds_a_whisper_outro, normalised_transcript_words,
         transcript_has_punctuation_standing_in_for_a_word, transcript_is_a_whisper_blank_phrase,
         transcript_is_only_a_whisper_outro, transcript_ready_for_the_clipboard,
-        without_leading_whisper_punctuation, without_trailing_whisper_outros,
-        without_whisper_silence_ellipses, without_words_whisper_invented_before_the_live_text,
+        without_leading_whisper_punctuation, without_stray_punctuation_after_a_finished_sentence,
+        without_trailing_whisper_outros, without_whisper_silence_ellipses,
+        without_words_whisper_invented_before_the_live_text,
     };
     use crate::config::Correction;
 
@@ -780,6 +802,36 @@ mod tests {
         assert!(transcript_has_punctuation_standing_in_for_a_word(
             ". One thing I'm not sure about"
         ));
+    }
+
+    #[test]
+    fn a_stray_full_stop_after_a_finished_sentence_is_dropped() {
+        assert_eq!(
+            without_stray_punctuation_after_a_finished_sentence("Commit it and build it please. ."),
+            "Commit it and build it please."
+        );
+        assert_eq!(
+            without_stray_punctuation_after_a_finished_sentence("Is it working? . ."),
+            "Is it working?"
+        );
+    }
+
+    #[test]
+    fn a_full_stop_standing_in_for_a_final_word_is_kept() {
+        assert_eq!(
+            without_stray_punctuation_after_a_finished_sentence(
+                "which committee roles belong in the list of . ."
+            ),
+            "which committee roles belong in the list of . ."
+        );
+        assert_eq!(
+            without_stray_punctuation_after_a_finished_sentence(" ."),
+            " ."
+        );
+        assert_eq!(
+            without_stray_punctuation_after_a_finished_sentence("Hello, world."),
+            "Hello, world."
+        );
     }
 
     #[test]

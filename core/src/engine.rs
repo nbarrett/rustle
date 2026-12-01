@@ -35,8 +35,8 @@ use crate::transcribe::{
 };
 use crate::transcript::{
     live_preview_only_adds_a_whisper_outro, without_leading_whisper_punctuation,
-    without_trailing_whisper_outros, without_whisper_silence_ellipses,
-    without_words_whisper_invented_before_the_live_text,
+    without_stray_punctuation_after_a_finished_sentence, without_trailing_whisper_outros,
+    without_whisper_silence_ellipses, without_words_whisper_invented_before_the_live_text,
 };
 use crate::uk_english::apply_locale_english_spelling;
 
@@ -877,14 +877,18 @@ fn transcribe_retrying_with_beam_search_trimmed_to_the_live_text(
     heard: &str,
 ) -> Result<String> {
     let greedy = transcriber.transcribe_the_whole_clip(audio)?;
-    let greedy_without_leading_dot = without_leading_whisper_punctuation(&greedy);
+    let greedy_without_leading_dot = without_stray_punctuation_after_a_finished_sentence(
+        &without_leading_whisper_punctuation(&greedy),
+    );
     if !transcript_has_punctuation_standing_in_for_a_word(&greedy_without_leading_dot)
         && !greedy_without_leading_dot.trim().is_empty()
     {
         return Ok(greedy_without_leading_dot);
     }
     let beam = transcriber.transcribe_the_whole_clip_with_beam_search(audio)?;
-    let beam_trimmed = without_words_whisper_invented_before_the_live_text(&beam, heard);
+    let beam_trimmed = without_stray_punctuation_after_a_finished_sentence(
+        &without_words_whisper_invented_before_the_live_text(&beam, heard),
+    );
     let beam_is_usable = !beam_trimmed.trim().is_empty()
         && !transcript_has_punctuation_standing_in_for_a_word(&beam_trimmed)
         && !transcript_is_a_whisper_blank_phrase(beam_trimmed.trim());
@@ -1550,7 +1554,8 @@ mod tests {
     #[test]
     fn a_microphone_idle_for_longer_than_the_idle_period_closes_straight_away() {
         let last_used = std::time::Instant::now();
-        let later = last_used + super::IDLE_MICROPHONE_CLOSES_AFTER + std::time::Duration::from_secs(1);
+        let later =
+            last_used + super::IDLE_MICROPHONE_CLOSES_AFTER + std::time::Duration::from_secs(1);
         assert_eq!(
             super::time_until_the_idle_microphone_closes(last_used, later),
             std::time::Duration::ZERO
