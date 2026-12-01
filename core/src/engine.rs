@@ -20,7 +20,7 @@ use crate::audio::{
     clip_has_a_speech_peak, clip_has_sustained_speech, clip_is_quieter_than_speech,
     downmix_to_mono, message_for_a_failed_recording,
     recording_error_looks_like_a_closed_microphone, resample_linear, start_recording,
-    stop_recording, ActiveRecording, WHISPER_SAMPLE_RATE,
+    stop_recording, ActiveRecording, ListeningMicrophone, WHISPER_SAMPLE_RATE,
 };
 use crate::config::{apply_corrections, resolve_model_path, Config, Correction};
 use crate::insertion::{
@@ -29,12 +29,13 @@ use crate::insertion::{
 };
 use crate::transcribe::{
     final_pass_only_extends_the_spoken_words, final_pass_threw_away_the_spoken_words,
-    transcript_is_a_whisper_blank_phrase, transcript_is_only_a_whisper_outro,
-    transcript_is_only_thanks, WhisperTranscriber,
+    transcript_has_punctuation_standing_in_for_a_word, transcript_is_a_whisper_blank_phrase,
+    transcript_is_only_a_whisper_outro, transcript_is_only_thanks, WhisperTranscriber,
 };
 use crate::transcript::{
-    live_preview_only_adds_a_whisper_outro, without_trailing_whisper_outros,
-    without_whisper_silence_ellipses,
+    live_preview_only_adds_a_whisper_outro, without_leading_whisper_punctuation,
+    without_trailing_whisper_outros, without_whisper_silence_ellipses,
+    without_words_whisper_invented_before_the_live_text,
 };
 use crate::uk_english::apply_locale_english_spelling;
 
@@ -265,6 +266,10 @@ fn run_dictation_controller(
 ) {
     let mut loaded_model: Option<(String, Arc<Mutex<WhisperTranscriber>>)> = None;
     let mut recording: Option<ActiveRecording> = None;
+    let mut listening_microphone: Option<ListeningMicrophone> =
+        crate::audio::open_listening_microphone_if_access_is_already_allowed(
+            shared_config.lock().unwrap().input_device_name.as_deref(),
+        );
     let mut inserted_text = String::new();
     let mut heard_while_holding = String::new();
     let mut insert_origin: Option<i64> = None;
@@ -323,7 +328,10 @@ fn run_dictation_controller(
                         report_status(DictationStatus::Failed(format!("{error}")));
                         continue;
                     }
-                    match start_recording(config.input_device_name.as_deref()) {
+                    match start_recording(
+                        &mut listening_microphone,
+                        config.input_device_name.as_deref(),
+                    ) {
                         Ok(active) => {
                             silenced_output = if config.silence_other_audio_while_holding {
                                 crate::output::silence_system_output()
@@ -827,12 +835,45 @@ fn transcribe_captured_samples(
     if trimmed.is_empty() || transcript_is_a_whisper_blank_phrase(trimmed) {
         return None;
     }
-    let shown = without_trailing_whisper_outros(&without_whisper_silence_ellipses(trimmed));
+    let shown = without_leading_whisper_punctuation(&without_trailing_whisper_outros(
+        &without_whisper_silence_ellipses(trimmed),
+    ));
     if shown.is_empty() || transcript_is_a_whisper_blank_phrase(&shown) {
         return None;
     }
     write_engine_log(&format!("live preview chars={}", shown.chars().count()));
     Some(shown.to_string())
+}
+
+fn transcribe_retrying_with_beam_search_trimmed_to_the_live_text(
+    transcriber: &WhisperTranscriber,
+    audio: &[f32],
+    heard: &str,
+) -> Result<String> {
+    let greedy = transcriber.transcribe_the_whole_clip(audio)?;
+    let greedy_without_leading_dot = without_leading_whisper_punctuation(&greedy);
+    if !transcript_has_punctuation_standing_in_for_a_word(&greedy_without_leading_dot)
+        && !greedy_without_leading_dot.trim().is_empty()
+    {
+        return Ok(greedy_without_leading_dot);
+    }
+    let beam = transcriber.transcribe_the_whole_clip_with_beam_search(audio)?;
+    let beam_trimmed = without_words_whisper_invented_before_the_live_text(&beam, heard);
+    let beam_is_usable = !beam_trimmed.trim().is_empty()
+        && !transcript_has_punctuation_standing_in_for_a_word(&beam_trimmed)
+        && !transcript_is_a_whisper_blank_phrase(beam_trimmed.trim());
+    write_engine_log(&format!(
+        "greedy pass left punctuation for a word greedy={:?} beam={:?} trimmed={:?} used={}",
+        greedy.trim(),
+        beam.trim(),
+        beam_trimmed.trim(),
+        if beam_is_usable { "beam" } else { "live" }
+    ));
+    Ok(if beam_is_usable {
+        beam_trimmed
+    } else {
+        String::new()
+    })
 }
 
 fn transcript_looks_cut_short(text: &str) -> bool {
@@ -911,8 +952,12 @@ fn transcribe_and_type(
         return Ok(());
     }
     let audio = audio_for_whisper(&samples, sample_rate, channels);
+    let clip_name = crate::clip_archive::clip_name_for_now();
+    write_engine_log(&format!("clip saved for replay name={clip_name}"));
+    crate::clip_archive::save_whisper_clip_in_the_background(clip_name, audio.clone());
 
-    let heard = without_whisper_silence_ellipses(heard_while_holding);
+    let heard =
+        without_leading_whisper_punctuation(&without_whisper_silence_ellipses(heard_while_holding));
     let typed_so_far = already_inserted.to_string();
     if !recording_active.load(Ordering::SeqCst) {
         report_status(DictationStatus::Transcribing);
@@ -920,12 +965,25 @@ fn transcribe_and_type(
 
     let config = shared_config.lock().unwrap().clone();
     let transcriber = transcriber.lock().unwrap();
-    let raw_transcript = transcriber.transcribe_the_whole_clip(&audio)?;
+    let audio_without_trailing_silence =
+        crate::audio::trim_trailing_silence(&audio, crate::audio::WHISPER_SAMPLE_RATE);
+    write_engine_log(&format!(
+        "trailing silence trimmed seconds={:.2} of={:.2}",
+        (audio.len() - audio_without_trailing_silence.len()) as f32
+            / crate::audio::WHISPER_SAMPLE_RATE as f32,
+        audio.len() as f32 / crate::audio::WHISPER_SAMPLE_RATE as f32
+    ));
+    let raw_transcript = transcribe_retrying_with_beam_search_trimmed_to_the_live_text(
+        &transcriber,
+        audio_without_trailing_silence,
+        &heard,
+    )?;
     drop(transcriber);
     let regional = apply_locale_english_spelling(raw_transcript.trim());
     let corrected = apply_corrections(&regional, &config.corrections);
-    let spoken =
-        without_trailing_whisper_outros(&without_whisper_silence_ellipses(corrected.trim()));
+    let spoken = without_leading_whisper_punctuation(&without_trailing_whisper_outros(
+        &without_whisper_silence_ellipses(corrected.trim()),
+    ));
     write_engine_log(&format!(
         "final pass chars={} live chars={} typed chars={}",
         spoken.chars().count(),
@@ -1453,6 +1511,14 @@ fn ensure_model_loaded(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn empty_final_pass_types_the_live_text() {
+        assert_eq!(
+            transcript_to_type_after_release("", "Find the session that did this.", ""),
+            "Find the session that did this."
+        );
+    }
     use super::{
         live_transcript_should_be_typed, should_skip_typing, transcript_looks_cut_short,
         transcript_looks_unfinished, transcript_to_type_after_release,

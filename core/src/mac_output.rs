@@ -252,7 +252,8 @@ fn control_scope(object: u32) -> Option<u32> {
 fn control_is_output(object: u32) -> bool {
     match control_scope(object) {
         Some(scope) => {
-            scope == AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT || scope == AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL
+            scope == AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT
+                || scope == AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL
         }
         None => true,
     }
@@ -264,9 +265,8 @@ fn owned_objects(object: u32) -> Vec<u32> {
         return Vec::new();
     }
     let mut size: u32 = 0;
-    let size_status = unsafe {
-        AudioObjectGetPropertyDataSize(object, &address, 0, std::ptr::null(), &mut size)
-    };
+    let size_status =
+        unsafe { AudioObjectGetPropertyDataSize(object, &address, 0, std::ptr::null(), &mut size) };
     if size_status != 0 || size == 0 {
         return Vec::new();
     }

@@ -3,11 +3,13 @@ pub mod config;
 pub mod download;
 pub mod hotkey;
 pub mod hud_placement;
-pub mod install_location;
 pub mod insertion;
+pub mod install_location;
 
 #[cfg(feature = "runtime")]
 pub mod audio;
+#[cfg(feature = "runtime")]
+pub mod clip_archive;
 #[cfg(feature = "runtime")]
 pub mod engine;
 #[cfg(feature = "runtime")]

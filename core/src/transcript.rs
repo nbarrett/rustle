@@ -273,10 +273,7 @@ fn outro_needs_a_sentence_boundary_to_strip(phrase: &str) -> bool {
     )
 }
 
-fn trailing_source_matching_normalised_phrase<'a>(
-    text: &'a str,
-    phrase: &str,
-) -> Option<&'a str> {
+fn trailing_source_matching_normalised_phrase<'a>(text: &'a str, phrase: &str) -> Option<&'a str> {
     let phrase_word_count = phrase.split_ascii_whitespace().count();
     let mut word_count = 0usize;
     let mut span_start = text.len();
@@ -318,6 +315,14 @@ fn span_starts_in_title_case(span: &str) -> bool {
     let rest_are_uppercase = letters.clone().all(|character| character.is_uppercase());
     let letter_count = 1 + letters.count();
     !(letter_count > 1 && rest_are_uppercase)
+}
+
+pub fn transcript_has_punctuation_standing_in_for_a_word(text: &str) -> bool {
+    text.split_whitespace().any(|token| {
+        token
+            .chars()
+            .all(|character| matches!(character, '.' | ',' | '?' | '!' | ';' | ':'))
+    })
 }
 
 pub fn transcript_is_a_whisper_blank_phrase(text: &str) -> bool {
@@ -370,6 +375,53 @@ pub fn without_whisper_silence_ellipses(text: &str) -> String {
     current.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+const MOST_WORDS_WHISPER_INVENTS_BEFORE_THE_SPEECH: usize = 3;
+const LIVE_WORDS_USED_TO_FIND_WHERE_THE_SPEECH_STARTS: usize = 3;
+
+fn word_without_case_or_punctuation(word: &str) -> String {
+    word.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+pub fn without_words_whisper_invented_before_the_live_text(beam: &str, heard: &str) -> String {
+    let live_opening: Vec<String> = heard
+        .split_whitespace()
+        .map(word_without_case_or_punctuation)
+        .filter(|word| !word.is_empty())
+        .take(LIVE_WORDS_USED_TO_FIND_WHERE_THE_SPEECH_STARTS)
+        .collect();
+    let beam_words: Vec<&str> = beam.split_whitespace().collect();
+    if live_opening.is_empty() {
+        return beam_words.join(" ");
+    }
+    let speech_starts_at = (0..=MOST_WORDS_WHISPER_INVENTS_BEFORE_THE_SPEECH).find(|&start| {
+        beam_words.len() >= start + live_opening.len()
+            && beam_words[start..start + live_opening.len()]
+                .iter()
+                .map(|word| word_without_case_or_punctuation(word))
+                .eq(live_opening.iter().cloned())
+    });
+    beam_words[speech_starts_at.unwrap_or(0)..].join(" ")
+}
+
+pub fn without_leading_whisper_punctuation(text: &str) -> String {
+    let mut remaining = text.trim_start();
+    while let Some(first) = remaining.chars().next() {
+        let starts_a_decimal = first == '.'
+            && remaining[1..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_digit());
+        if starts_a_decimal || !matches!(first, '.' | ',' | ';' | ':' | '!' | '?') {
+            break;
+        }
+        remaining = remaining[first.len_utf8()..].trim_start();
+    }
+    remaining.to_string()
+}
+
 pub fn transcript_ready_for_the_clipboard(
     raw_transcript: &str,
     corrections: &[Correction],
@@ -383,7 +435,9 @@ pub fn transcript_ready_for_the_clipboard(
     };
     let corrected = apply_corrections(&regional, corrections);
     let without_hallucinations = without_trailing_whisper_outros(corrected.trim());
-    let spoken = without_whisper_silence_ellipses(without_hallucinations.trim());
+    let spoken = without_leading_whisper_punctuation(&without_whisper_silence_ellipses(
+        without_hallucinations.trim(),
+    ));
     if spoken.is_empty() || transcript_is_a_whisper_blank_phrase(&spoken) {
         return None;
     }
@@ -395,9 +449,10 @@ mod tests {
     use super::{
         final_pass_only_extends_the_spoken_words, final_pass_threw_away_the_spoken_words,
         live_preview_only_adds_a_whisper_outro, normalised_transcript_words,
-        transcript_is_a_whisper_blank_phrase, transcript_is_only_a_whisper_outro,
-        transcript_ready_for_the_clipboard, without_trailing_whisper_outros,
-        without_whisper_silence_ellipses,
+        transcript_has_punctuation_standing_in_for_a_word, transcript_is_a_whisper_blank_phrase,
+        transcript_is_only_a_whisper_outro, transcript_ready_for_the_clipboard,
+        without_leading_whisper_punctuation, without_trailing_whisper_outros,
+        without_whisper_silence_ellipses, without_words_whisper_invented_before_the_live_text,
     };
     use crate::config::Correction;
 
@@ -406,6 +461,57 @@ mod tests {
             spoken: "russell".to_string(),
             written: "Rustle".to_string(),
         }]
+    }
+
+    #[test]
+    fn a_word_beam_invented_before_the_live_text_is_dropped() {
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text(
+                "Woo! I'm still getting odd words popped in that I didn't say.",
+                "I'm still getting odd words"
+            ),
+            "I'm still getting odd words popped in that I didn't say."
+        );
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text(
+                "💀 Find the session that did this.",
+                "Find the session"
+            ),
+            "Find the session that did this."
+        );
+    }
+
+    #[test]
+    fn beam_text_past_a_stalled_live_preview_is_kept() {
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text(
+                "energy. Dev 2 staging is a restoration. But then I ran the import.",
+                "Dev 2 staging is a restoration. But then I"
+            ),
+            "Dev 2 staging is a restoration. But then I ran the import."
+        );
+    }
+
+    #[test]
+    fn beam_text_is_kept_whole_when_it_already_starts_with_the_live_text_or_nothing_matches() {
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text(
+                "I want to volunteer.",
+                "I want to ."
+            ),
+            "I want to volunteer."
+        );
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text("Volunteer.", ""),
+            "Volunteer."
+        );
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text(
+                "Something else entirely.",
+                "No overlap here"
+            ),
+            "Something else entirely."
+        );
     }
 
     #[test]
@@ -560,9 +666,7 @@ mod tests {
             "The invite will be"
         );
         assert_eq!(
-            without_trailing_whisper_outros(
-                "we shouldn't be able to see C. Thank you."
-            ),
+            without_trailing_whisper_outros("we shouldn't be able to see C. Thank you."),
             "we shouldn't be able to see C."
         );
         assert_eq!(
@@ -577,10 +681,7 @@ mod tests {
             without_trailing_whisper_outros("Sounds fantastic, thank you"),
             "Sounds fantastic, thank you"
         );
-        assert_eq!(
-            without_trailing_whisper_outros("That's OK"),
-            "That's OK"
-        );
+        assert_eq!(without_trailing_whisper_outros("That's OK"), "That's OK");
         assert_eq!(
             without_trailing_whisper_outros("Tell him I'm sorry"),
             "Tell him I'm sorry"
@@ -667,5 +768,64 @@ mod tests {
             "Pointing towards all the least notes",
             "Please send the invoice"
         ));
+    }
+
+    #[test]
+    fn a_lone_full_stop_in_place_of_a_word_is_spotted() {
+        assert!(transcript_has_punctuation_standing_in_for_a_word("."));
+        assert!(transcript_has_punctuation_standing_in_for_a_word(" ."));
+        assert!(transcript_has_punctuation_standing_in_for_a_word(
+            "which committee roles belong in the list of . ."
+        ));
+        assert!(transcript_has_punctuation_standing_in_for_a_word(
+            ". One thing I'm not sure about"
+        ));
+    }
+
+    #[test]
+    fn ordinary_punctuation_and_dashes_are_left_alone() {
+        assert!(!transcript_has_punctuation_standing_in_for_a_word(
+            "Volunteer."
+        ));
+        assert!(!transcript_has_punctuation_standing_in_for_a_word(
+            "Hello, world. Is it working?"
+        ));
+        assert!(!transcript_has_punctuation_standing_in_for_a_word(
+            "Spire - Tower"
+        ));
+        assert!(!transcript_has_punctuation_standing_in_for_a_word(
+            "Wait..."
+        ));
+        assert!(!transcript_has_punctuation_standing_in_for_a_word(""));
+    }
+
+    #[test]
+    fn a_leading_full_stop_from_whisper_is_dropped() {
+        assert_eq!(
+            without_leading_whisper_punctuation(".No, you need to fix 100% of the stuff."),
+            "No, you need to fix 100% of the stuff."
+        );
+        assert_eq!(
+            without_leading_whisper_punctuation(" . , Volunteer."),
+            "Volunteer."
+        );
+        assert_eq!(without_leading_whisper_punctuation("."), "");
+    }
+
+    #[test]
+    fn leading_decimals_quotes_and_ordinary_text_are_kept() {
+        assert_eq!(
+            without_leading_whisper_punctuation(".5 of a mile"),
+            ".5 of a mile"
+        );
+        assert_eq!(
+            without_leading_whisper_punctuation("\"Quoted\" name."),
+            "\"Quoted\" name."
+        );
+        assert_eq!(
+            without_leading_whisper_punctuation("Hello. World."),
+            "Hello. World."
+        );
+        assert_eq!(without_leading_whisper_punctuation("- a dash"), "- a dash");
     }
 }

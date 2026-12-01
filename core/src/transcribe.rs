@@ -4,10 +4,12 @@ use crate::config::Correction;
 use crate::transcript::is_nonspeech_annotation;
 pub use crate::transcript::{
     final_pass_only_extends_the_spoken_words, final_pass_threw_away_the_spoken_words,
-    transcript_is_a_whisper_blank_phrase, transcript_is_only_a_whisper_outro,
-    transcript_is_only_thanks, without_trailing_whisper_outros,
+    transcript_has_punctuation_standing_in_for_a_word, transcript_is_a_whisper_blank_phrase,
+    transcript_is_only_a_whisper_outro, transcript_is_only_thanks, without_trailing_whisper_outros,
 };
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+const WHISPER_RETRY_BEAM_SIZE: i32 = 5;
 
 pub struct WhisperTranscriber {
     context: WhisperContext,
@@ -23,6 +25,17 @@ impl WhisperTranscriber {
 
     pub fn transcribe_the_whole_clip(&self, audio: &[f32]) -> Result<String> {
         self.transcribe_the_live_clip_with_vocabulary(audio, &[])
+    }
+
+    pub fn transcribe_the_whole_clip_with_beam_search(&self, audio: &[f32]) -> Result<String> {
+        self.transcribe_with_sampling_strategy(
+            audio,
+            SamplingStrategy::BeamSearch {
+                beam_size: WHISPER_RETRY_BEAM_SIZE,
+                patience: -1.0,
+            },
+            &[],
+        )
     }
 
     pub fn transcribe_the_live_clip_with_vocabulary(
