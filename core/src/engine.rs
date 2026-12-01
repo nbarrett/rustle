@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 const LIVE_TRANSCRIPTION_INTERVAL: Duration = Duration::from_millis(200);
 const LIVE_PREVIEW_PASS_WAIT: Duration = Duration::from_secs(3);
+const IDLE_MICROPHONE_CLOSES_AFTER: Duration = Duration::from_secs(5 * 60);
 const LIVE_TRANSCRIPT_MINIMUM_SECONDS: f32 = 0.35;
 const LIVE_PREVIEW_MINIMUM_SECONDS: f32 = 0.4;
 const CLIPBOARD_SETTLE: Duration = Duration::from_millis(50);
@@ -270,6 +271,7 @@ fn run_dictation_controller(
         crate::audio::open_listening_microphone_if_access_is_already_allowed(
             shared_config.lock().unwrap().input_device_name.as_deref(),
         );
+    let mut microphone_last_used = Instant::now();
     let mut inserted_text = String::new();
     let mut heard_while_holding = String::new();
     let mut insert_origin: Option<i64> = None;
@@ -300,6 +302,25 @@ fn run_dictation_controller(
                         &live_pass_in_flight,
                         &commands,
                     );
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    restore_silenced_output(&mut silenced_output);
+                    break;
+                }
+            }
+        } else if listening_microphone.is_some() {
+            match receiver.recv_timeout(time_until_the_idle_microphone_closes(
+                microphone_last_used,
+                Instant::now(),
+            )) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => {
+                    listening_microphone = None;
+                    write_engine_log(&format!(
+                        "closed the idle microphone after {} seconds",
+                        IDLE_MICROPHONE_CLOSES_AFTER.as_secs()
+                    ));
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -422,6 +443,7 @@ fn run_dictation_controller(
                     continue;
                 }
                 if let Some(active) = recording.take() {
+                    microphone_last_used = Instant::now();
                     recording_active.store(false, Ordering::SeqCst);
                     restore_silenced_output(&mut silenced_output);
                     let Some((_, transcriber)) = loaded_model.clone() else {
@@ -470,6 +492,10 @@ fn run_dictation_controller(
             }
         }
     }
+}
+
+fn time_until_the_idle_microphone_closes(last_used: Instant, now: Instant) -> Duration {
+    (last_used + IDLE_MICROPHONE_CLOSES_AFTER).saturating_duration_since(now)
 }
 
 fn apply_incoming_live_preview(
@@ -1511,6 +1537,25 @@ fn ensure_model_loaded(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_freshly_used_microphone_stays_open_for_the_whole_idle_period() {
+        let now = std::time::Instant::now();
+        assert_eq!(
+            super::time_until_the_idle_microphone_closes(now, now),
+            super::IDLE_MICROPHONE_CLOSES_AFTER
+        );
+    }
+
+    #[test]
+    fn a_microphone_idle_for_longer_than_the_idle_period_closes_straight_away() {
+        let last_used = std::time::Instant::now();
+        let later = last_used + super::IDLE_MICROPHONE_CLOSES_AFTER + std::time::Duration::from_secs(1);
+        assert_eq!(
+            super::time_until_the_idle_microphone_closes(last_used, later),
+            std::time::Duration::ZERO
+        );
+    }
 
     #[test]
     fn empty_final_pass_types_the_live_text() {

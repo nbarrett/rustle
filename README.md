@@ -17,7 +17,7 @@ Rustle runs as a **tray / menu-bar app** with a small settings panel.
 **hold the hotkey → talk → release → Whisper transcribes on-device → the text goes into the focused app.**
 
 - **Push-to-talk key** of your choice: Globe on a Mac; Right Control, Right Alt, F8 or F9 elsewhere.
-- **No clipped first words.** The microphone stays open with a one-second pre-roll, so whatever you say just before the key goes down is still captured. On a Mac this means the orange microphone indicator stays on while Rustle is running.
+- **No clipped first words.** The microphone stays open with a one-second pre-roll, so whatever you say just before the key goes down is still captured. After five minutes without dictation the microphone closes, so the orange indicator on a Mac goes out, and it reopens the next time you press the hotkey. That first dictation after a quiet spell has no pre-roll.
 - **Live HUD.** A small grey panel shows the words as you speak.
 - **Word corrections.** Teach Rustle the names and terms Whisper gets wrong. Corrections are applied to every transcript and also fed to Whisper as vocabulary hints.
 - **British spellings and tidy punctuation.** Output uses UK English spelling, and Whisper's stray punctuation, silence ellipses and filler outros are cleaned up.
