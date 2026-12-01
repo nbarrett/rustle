@@ -143,6 +143,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Align release with package.json
         id: version
@@ -373,16 +375,17 @@ jobs:
               echo "Release ${RELEASE_TAG} already exists; uploaded ${{ matrix.pack }}"
               exit 0
             fi
+            node tools/write-release-notes.ts "${RELEASE_TAG}" "${GITHUB_REPOSITORY}" release-notes.md
             create_ok=1
             if [[ "${REF_TYPE}" == "tag" ]]; then
               gh release create "${RELEASE_TAG}" \
                 --title "Rustle ${RELEASE_TAG}" \
-                --generate-notes \
+                --notes-file release-notes.md \
                 release-assets/* || create_ok=0
             else
               gh release create "${RELEASE_TAG}" \
                 --title "Rustle ${RELEASE_TAG}" \
-                --generate-notes \
+                --notes-file release-notes.md \
                 --target "${REF_NAME}" \
                 release-assets/* || create_ok=0
             fi
