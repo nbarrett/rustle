@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdtemp, rename } from "node:fs/promises";
+import { mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -24,7 +24,7 @@ function runInTheRepository(command: string, args: string[]): void {
 function runningRustleProcessIds(): number[] {
   const result = spawnSync(
     "pgrep",
-    ["-f", "^/Applications/Rustle.app/Contents/MacOS/rustle-app$"],
+    ["-f", "^/Applications/Rustle.app/Contents/MacOS/rustle-app( |$)"],
     { encoding: "utf8" },
   );
   if (result.status !== 0 && result.status !== 1) {
@@ -73,9 +73,26 @@ async function openInstalledRustleAndWaitForTheProcess(): Promise<void> {
   throw new Error("Rustle did not start");
 }
 
+const UPDATE_FOLDER_PREFIX = ".rustle-update-";
+
+async function removeUpdateFoldersOtherThan(keptStaging: string): Promise<void> {
+  const applicationsFolder = path.dirname(installedApp);
+  const entries = await readdir(applicationsFolder);
+  const olderUpdateFolders = entries
+    .filter((entry) => entry.startsWith(UPDATE_FOLDER_PREFIX))
+    .map((entry) => path.join(applicationsFolder, entry))
+    .filter((folder) => folder !== keptStaging);
+  for (const folder of olderUpdateFolders) {
+    await rm(folder, { recursive: true, force: true });
+  }
+  if (olderUpdateFolders.length > 0) {
+    console.log(`Removed ${olderUpdateFolders.length} older update folder(s)`);
+  }
+}
+
 async function installTheBuiltAppAndRestart(): Promise<void> {
   runInTheRepository("codesign", ["--verify", "--deep", "--strict", builtApp]);
-  const staging = await mkdtemp(path.join(path.dirname(installedApp), ".rustle-update-"));
+  const staging = await mkdtemp(path.join(path.dirname(installedApp), UPDATE_FOLDER_PREFIX));
   const prepared = path.join(staging, "Rustle.app");
   const previous = path.join(staging, "Previous-Rustle.app");
   runInTheRepository("ditto", [builtApp, prepared]);
@@ -103,6 +120,7 @@ async function installTheBuiltAppAndRestart(): Promise<void> {
     }
     throw error;
   }
+  await removeUpdateFoldersOtherThan(staging);
   console.log(`Previous app preserved at ${previous}`);
   console.log(
     "Latest build is installed and running. Real dictation checks remain pending.",
