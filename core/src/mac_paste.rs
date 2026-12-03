@@ -125,6 +125,15 @@ impl FrontApp {
                 .is_some_and(|bundle| bundle.eq_ignore_ascii_case("com.microsoft.Outlook"))
     }
 
+    pub fn is_microsoft_teams(&self) -> bool {
+        self.name.eq_ignore_ascii_case("microsoft teams")
+            || self.name.eq_ignore_ascii_case("microsoft teams (work or school)")
+            || self.bundle.as_deref().is_some_and(|bundle| {
+                bundle.eq_ignore_ascii_case("com.microsoft.teams2")
+                    || bundle.eq_ignore_ascii_case("com.microsoft.teams")
+            })
+    }
+
     pub fn is_whatsapp(&self) -> bool {
         self.name.to_ascii_lowercase().contains("whatsapp")
             || self
@@ -177,6 +186,7 @@ impl FrontApp {
     pub fn pastes_the_finished_clip(&self) -> bool {
         self.is_a_web_browser()
             || self.is_outlook()
+            || self.is_microsoft_teams()
             || self.is_whatsapp()
             || self.is_messages()
             || self.is_an_openai_desktop_app()
@@ -991,6 +1001,25 @@ mod tests {
             session_name: None,
         };
         assert!(!app.pastes_the_finished_clip());
+    }
+
+    #[test]
+    fn microsoft_teams_holds_live_words_and_pastes_the_finished_clip() {
+        for (name, bundle) in [
+            ("Microsoft Teams", "com.microsoft.teams2"),
+            ("Microsoft Teams classic", "com.microsoft.teams"),
+        ] {
+            let app = super::FrontApp {
+                name: name.to_string(),
+                bundle: Some(bundle.to_string()),
+                pid: 123,
+                session_id: None,
+                session_name: None,
+            };
+            assert!(app.is_microsoft_teams(), "{name}");
+            assert!(!app.is_a_web_browser(), "{name}");
+            assert!(app.pastes_the_finished_clip(), "{name}");
+        }
     }
 
     #[test]
