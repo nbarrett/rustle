@@ -68,7 +68,7 @@ fn main() {
             }
             state.full(params, &audio).unwrap();
             let text: String = (0..state.full_n_segments().unwrap())
-                .map(|index| state.full_get_segment_text(index).unwrap())
+                .map(|index| state.full_get_segment_text_lossy(index).unwrap())
                 .collect();
             println!("{model} prompt={label}: {}", text.trim());
         }

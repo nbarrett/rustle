@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 
 use crate::config::Correction;
+use crate::spoken_endings::TimedWord;
 use crate::transcript::is_nonspeech_annotation;
 pub use crate::transcript::{
     final_pass_only_extends_the_spoken_words, final_pass_threw_away_the_spoken_words,
@@ -10,6 +11,13 @@ pub use crate::transcript::{
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 const WHISPER_RETRY_BEAM_SIZE: i32 = 5;
+const WHISPER_TIMESTAMP_TICKS_PER_SECOND: f32 = 100.0;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimedTranscript {
+    pub text: String,
+    pub words: Vec<TimedWord>,
+}
 
 pub struct WhisperTranscriber {
     context: WhisperContext,
@@ -25,6 +33,27 @@ impl WhisperTranscriber {
 
     pub fn transcribe_the_whole_clip(&self, audio: &[f32]) -> Result<String> {
         self.transcribe_the_live_clip_with_vocabulary(audio, &[])
+    }
+
+    pub fn transcribe_the_whole_clip_with_word_timings(
+        &self,
+        audio: &[f32],
+    ) -> Result<TimedTranscript> {
+        self.transcribe_with_word_timings(audio, SamplingStrategy::Greedy { best_of: 1 }, &[])
+    }
+
+    pub fn transcribe_the_whole_clip_with_beam_search_and_word_timings(
+        &self,
+        audio: &[f32],
+    ) -> Result<TimedTranscript> {
+        self.transcribe_with_word_timings(
+            audio,
+            SamplingStrategy::BeamSearch {
+                beam_size: WHISPER_RETRY_BEAM_SIZE,
+                patience: -1.0,
+            },
+            &[],
+        )
     }
 
     pub fn transcribe_the_whole_clip_with_beam_search(&self, audio: &[f32]) -> Result<String> {
@@ -72,8 +101,19 @@ impl WhisperTranscriber {
         sampling_strategy: SamplingStrategy,
         corrections: &[Correction],
     ) -> Result<String> {
+        Ok(self
+            .transcribe_with_word_timings(audio, sampling_strategy, corrections)?
+            .text)
+    }
+
+    fn transcribe_with_word_timings(
+        &self,
+        audio: &[f32],
+        sampling_strategy: SamplingStrategy,
+        corrections: &[Correction],
+    ) -> Result<TimedTranscript> {
         if audio.is_empty() {
-            return Ok(String::new());
+            return Ok(TimedTranscript::default());
         }
         let mut state = self.context.create_state()?;
 
@@ -86,6 +126,7 @@ impl WhisperTranscriber {
         params.set_single_segment(false);
         params.set_suppress_blank(true);
         params.set_suppress_non_speech_tokens(true);
+        params.set_token_timestamps(true);
         let prompt =
             build_transcription_prompt(crate::uk_english::prefers_british_english(), corrections);
         if !prompt.is_empty() {
@@ -95,15 +136,55 @@ impl WhisperTranscriber {
         state.full(params, audio)?;
 
         let segment_count = state.full_n_segments()?;
-        let mut transcript = String::new();
+        let mut transcript = TimedTranscript::default();
         for segment_index in 0..segment_count {
-            let segment = state.full_get_segment_text(segment_index)?;
+            let segment = String::from_utf8_lossy(&state.full_get_segment_bytes(segment_index)?)
+                .replace(char::REPLACEMENT_CHARACTER, "");
             if is_nonspeech_annotation(segment.trim()) {
                 continue;
             }
-            transcript.push_str(&segment);
+            transcript.text.push_str(&segment);
+            for token_index in 0..state.full_n_tokens(segment_index)? {
+                let piece = state
+                    .full_get_token_text_lossy(segment_index, token_index)?
+                    .replace(char::REPLACEMENT_CHARACTER, "");
+                if token_text_is_a_whisper_control_marker(&piece) {
+                    continue;
+                }
+                let timing = state.full_get_token_data(segment_index, token_index)?;
+                add_token_to_timed_words(
+                    &mut transcript.words,
+                    &piece,
+                    timing.t0 as f32 / WHISPER_TIMESTAMP_TICKS_PER_SECOND,
+                    timing.t1 as f32 / WHISPER_TIMESTAMP_TICKS_PER_SECOND,
+                );
+            }
         }
         Ok(transcript)
+    }
+}
+
+fn token_text_is_a_whisper_control_marker(piece: &str) -> bool {
+    piece.starts_with("[_") || piece.starts_with("<|")
+}
+
+fn add_token_to_timed_words(
+    words: &mut Vec<TimedWord>,
+    piece: &str,
+    start_seconds: f32,
+    end_seconds: f32,
+) {
+    let continues_the_previous_word = !piece.starts_with(char::is_whitespace);
+    match words.last_mut() {
+        Some(previous) if continues_the_previous_word => {
+            previous.text.push_str(piece);
+            previous.end_seconds = end_seconds;
+        }
+        _ => words.push(TimedWord {
+            text: piece.trim().to_string(),
+            start_seconds,
+            end_seconds,
+        }),
     }
 }
 

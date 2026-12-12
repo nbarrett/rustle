@@ -130,6 +130,37 @@ pub fn final_pass_threw_away_the_spoken_words(live: &str, spoken: &str) -> bool 
     live_words.starts_with(&spoken_words) && live_words.len() > spoken_words.len()
 }
 
+const WORDS_THAT_MUST_MATCH_WHERE_THE_FINAL_PASS_STARTS: usize = 2;
+
+pub fn live_words_before_where_the_final_pass_starts(live: &str, spoken: &str) -> Option<String> {
+    let spoken_words: Vec<String> = normalised_transcript_words(spoken)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let opening_length = WORDS_THAT_MUST_MATCH_WHERE_THE_FINAL_PASS_STARTS.min(spoken_words.len());
+    if opening_length == 0 {
+        return None;
+    }
+    let opening = &spoken_words[..opening_length];
+    let live_tokens: Vec<&str> = live.split_whitespace().collect();
+    let live_token_words: Vec<String> = live_tokens
+        .iter()
+        .map(|token| normalised_transcript_words(token))
+        .collect();
+    let start = (1..live_tokens.len()).rev().find(|&index| {
+        index + opening_length <= live_tokens.len()
+            && live_token_words[index..index + opening_length]
+                .iter()
+                .zip(opening)
+                .all(|(live_word, spoken_word)| live_word == spoken_word)
+    })?;
+    let head = live_tokens[..start].join(" ");
+    if normalised_transcript_words(&head).is_empty() {
+        return None;
+    }
+    Some(head)
+}
+
 pub fn final_pass_only_extends_the_spoken_words(live: &str, spoken: &str) -> bool {
     let live_words = normalised_transcript_words(live);
     let spoken_words = normalised_transcript_words(spoken);
@@ -138,7 +169,12 @@ pub fn final_pass_only_extends_the_spoken_words(live: &str, spoken: &str) -> boo
         && spoken_words.len() >= live_words.len()
 }
 
-fn strip_one_trailing_whisper_outro(text: &str) -> Option<String> {
+pub fn split_off_one_trailing_whisper_outro(text: &str) -> Option<(String, String)> {
+    split_off_one_sentence_ending_whisper_outro(text)
+        .or_else(|| split_off_one_title_case_trailing_whisper_outro(text))
+}
+
+fn split_off_one_sentence_ending_whisper_outro(text: &str) -> Option<(String, String)> {
     let without_end_marks = text.trim_end_matches(|character: char| {
         matches!(character, '.' | '!' | '?' | ',' | ';' | ':') || character.is_whitespace()
     });
@@ -152,7 +188,10 @@ fn strip_one_trailing_whisper_outro(text: &str) -> Option<String> {
     if head.is_empty() {
         return None;
     }
-    Some(without_a_period_stacked_on_another_end_mark(head))
+    Some((
+        without_a_period_stacked_on_another_end_mark(head),
+        tail.to_string(),
+    ))
 }
 
 fn without_a_period_stacked_on_another_end_mark(text: &str) -> String {
@@ -196,7 +235,63 @@ pub fn live_preview_only_adds_a_whisper_outro(previous: &str, next: &str) -> boo
     !extra.is_empty() && transcript_is_a_trailing_whisper_outro(extra)
 }
 
-fn without_trailing_youtube_caption_credits(text: &str) -> String {
+const LONGEST_STRAY_LOWERCASE_FRAGMENT_WORDS: usize = 2;
+
+pub fn without_a_lowercase_fragment_after_the_last_sentence(text: &str) -> String {
+    let trimmed = text.trim_end();
+    let body = trimmed.trim_end_matches(|character: char| {
+        matches!(character, '.' | '!' | '?' | ',') || character.is_whitespace()
+    });
+    let Some(boundary) = body.char_indices().rev().find_map(|(index, character)| {
+        let ends_a_sentence = matches!(character, '.' | '!' | '?');
+        let followed_by_space = body[index + character.len_utf8()..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace);
+        (ends_a_sentence && followed_by_space).then_some(index)
+    }) else {
+        return trimmed.to_string();
+    };
+    let fragment = body[boundary + 1..].trim();
+    let fragment_words: Vec<&str> = fragment.split_whitespace().collect();
+    let fragment_is_stray = !fragment_words.is_empty()
+        && fragment_words.len() <= LONGEST_STRAY_LOWERCASE_FRAGMENT_WORDS
+        && fragment.chars().next().is_some_and(char::is_lowercase)
+        && !fragment.chars().any(char::is_uppercase);
+    let head = trimmed[..=boundary].trim_end();
+    let word_before_the_boundary = head.split_whitespace().last().unwrap_or("");
+    let boundary_is_an_abbreviation = word_before_the_boundary
+        .trim_end_matches(['.', '!', '?'])
+        .contains('.');
+    if !fragment_is_stray || boundary_is_an_abbreviation || head.is_empty() {
+        return trimmed.to_string();
+    }
+    head.to_string()
+}
+
+const BROADCAST_SIGN_OFF_SENTENCES: &[&str] = &["we ll be right back", "we will be right back"];
+
+pub fn without_trailing_broadcast_sign_off_sentences(text: &str) -> String {
+    let mut current = text.trim_end().to_string();
+    loop {
+        let without_end_marks = current.trim_end_matches(|character: char| {
+            matches!(character, '.' | '!' | '?' | ',' | ';' | ':') || character.is_whitespace()
+        });
+        let Some(boundary) = without_end_marks.rfind(['.', '!', '?']) else {
+            return current;
+        };
+        let tail = normalised_transcript_words(&without_end_marks[boundary + 1..]);
+        let head = without_end_marks[..=boundary].trim_end();
+        if head.is_empty() || !BROADCAST_SIGN_OFF_SENTENCES.contains(&tail.as_str()) {
+            return current;
+        }
+        current = without_a_period_stacked_on_another_end_mark(head);
+    }
+}
+
+pub fn without_trailing_youtube_caption_credits(text: &str) -> String {
+    let text = without_trailing_broadcast_sign_off_sentences(text);
+    let text = text.as_str();
     let lower = text.to_ascii_lowercase();
     const MARKERS: &[&str] = &[
         "subtitles by",
@@ -223,20 +318,18 @@ fn without_trailing_youtube_caption_credits(text: &str) -> String {
 pub fn without_trailing_whisper_outros(text: &str) -> String {
     let mut current = without_trailing_youtube_caption_credits(text.trim_end());
     loop {
-        let stripped = strip_one_trailing_whisper_outro(&current)
-            .or_else(|| strip_one_title_case_trailing_whisper_outro(&current));
-        let Some(next) = stripped else {
+        let Some((next, _)) = split_off_one_trailing_whisper_outro(&current) else {
             break;
         };
         if next == current {
             break;
         }
-        current = next;
+        current = without_trailing_broadcast_sign_off_sentences(&next);
     }
     current
 }
 
-fn strip_one_title_case_trailing_whisper_outro(text: &str) -> Option<String> {
+fn split_off_one_title_case_trailing_whisper_outro(text: &str) -> Option<(String, String)> {
     let trimmed = text.trim_end_matches(|character: char| {
         matches!(character, '.' | '!' | '?' | ',' | ';' | ':') || character.is_whitespace()
     });
@@ -263,7 +356,7 @@ fn strip_one_title_case_trailing_whisper_outro(text: &str) -> Option<String> {
     if head.is_empty() {
         return None;
     }
-    Some(head.to_string())
+    Some((head.to_string(), span.to_string()))
 }
 
 fn outro_needs_a_sentence_boundary_to_strip(phrase: &str) -> bool {
@@ -367,6 +460,8 @@ pub fn transcript_is_a_whisper_blank_phrase(text: &str) -> bool {
             | "silence"
             | "subtitle"
             | "subtitles"
+            | "we ll be right back"
+            | "we will be right back"
     ) || normalised.starts_with("thanks for watching")
         || normalised.starts_with("thank you for watching")
         || normalised.starts_with("subtitles by")
@@ -455,7 +550,9 @@ pub fn transcript_ready_for_the_clipboard(
         trimmed_source.to_string()
     };
     let corrected = apply_corrections(&regional, corrections);
-    let without_hallucinations = without_trailing_whisper_outros(corrected.trim());
+    let without_hallucinations = without_a_lowercase_fragment_after_the_last_sentence(
+        &without_trailing_whisper_outros(corrected.trim()),
+    );
     let spoken = without_leading_whisper_punctuation(&without_whisper_silence_ellipses(
         without_hallucinations.trim(),
     ));
@@ -469,12 +566,12 @@ pub fn transcript_ready_for_the_clipboard(
 mod tests {
     use super::{
         final_pass_only_extends_the_spoken_words, final_pass_threw_away_the_spoken_words,
-        live_preview_only_adds_a_whisper_outro, normalised_transcript_words,
-        transcript_has_punctuation_standing_in_for_a_word, transcript_is_a_whisper_blank_phrase,
-        transcript_is_only_a_whisper_outro, transcript_ready_for_the_clipboard,
-        without_leading_whisper_punctuation, without_stray_punctuation_after_a_finished_sentence,
-        without_trailing_whisper_outros, without_whisper_silence_ellipses,
-        without_words_whisper_invented_before_the_live_text,
+        live_preview_only_adds_a_whisper_outro, live_words_before_where_the_final_pass_starts,
+        normalised_transcript_words, transcript_has_punctuation_standing_in_for_a_word,
+        transcript_is_a_whisper_blank_phrase, transcript_is_only_a_whisper_outro,
+        transcript_ready_for_the_clipboard, without_leading_whisper_punctuation,
+        without_stray_punctuation_after_a_finished_sentence, without_trailing_whisper_outros,
+        without_whisper_silence_ellipses, without_words_whisper_invented_before_the_live_text,
     };
     use crate::config::Correction;
 
@@ -483,6 +580,61 @@ mod tests {
             spoken: "russell".to_string(),
             written: "Rustle".to_string(),
         }]
+    }
+
+    #[test]
+    fn live_words_the_final_pass_skipped_at_the_start_are_found() {
+        assert_eq!(
+            live_words_before_where_the_final_pass_starts(
+                "is now the wrong name for a sub-tab that contains this information. Make it one",
+                "Make it Ronseal, please.",
+            ),
+            Some("is now the wrong name for a sub-tab that contains this information.".to_string())
+        );
+        assert_eq!(
+            live_words_before_where_the_final_pass_starts(
+                "Also too much bottom spacing",
+                "Also too much bottom spacing on the frame.",
+            ),
+            None
+        );
+        assert_eq!(
+            live_words_before_where_the_final_pass_starts(
+                "Something else entirely",
+                "Make it Ronseal, please.",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_lowercase_fragment_whisper_heard_in_a_breath_is_removed() {
+        assert_eq!(
+            super::without_a_lowercase_fragment_after_the_last_sentence("Fix immediately. be."),
+            "Fix immediately."
+        );
+        assert_eq!(
+            super::without_a_lowercase_fragment_after_the_last_sentence("All done! uh"),
+            "All done!"
+        );
+    }
+
+    #[test]
+    fn real_endings_survive_the_lowercase_fragment_check() {
+        for kept in [
+            "Get the new one. iPhone.",
+            "Fix immediately. Bye.",
+            "Bring snacks, e.g. crisps",
+            "be.",
+            "Please send the invoice",
+            "It works. And then we ship it.",
+            "One. two three four.",
+        ] {
+            assert_eq!(
+                super::without_a_lowercase_fragment_after_the_last_sentence(kept),
+                kept
+            );
+        }
     }
 
     #[test]
@@ -593,6 +745,7 @@ mod tests {
     fn youtube_credit_lines_are_blank_phrases() {
         assert!(transcript_is_a_whisper_blank_phrase("Thanks for watching!"));
         assert!(transcript_is_a_whisper_blank_phrase("Please subscribe"));
+        assert!(transcript_is_a_whisper_blank_phrase("We'll be right back."));
         assert!(transcript_is_a_whisper_blank_phrase(""));
         assert!(transcript_is_a_whisper_blank_phrase("   "));
         assert!(!transcript_is_a_whisper_blank_phrase("Thank you."));
@@ -640,6 +793,30 @@ mod tests {
                 "putting this on the end Subtitles by the Amara.org community"
             ),
             "putting this on the end"
+        );
+        assert_eq!(
+            without_trailing_whisper_outros(
+                "so that you can see the most recent things happening now. We'll be right back."
+            ),
+            "so that you can see the most recent things happening now."
+        );
+        assert_eq!(
+            without_trailing_whisper_outros(
+                "Sorted in that table. We'll be right back. Thank you."
+            ),
+            "Sorted in that table."
+        );
+        assert_eq!(
+            without_trailing_whisper_outros("We'll be right back."),
+            "We'll be right back."
+        );
+        assert_eq!(
+            without_trailing_whisper_outros("Let me go and grab that and I'll be right back"),
+            "Let me go and grab that and I'll be right back"
+        );
+        assert_eq!(
+            without_trailing_whisper_outros("Get the kettle on and we'll be right back"),
+            "Get the kettle on and we'll be right back"
         );
         assert_eq!(
             without_trailing_whisper_outros("Do it like the other one. Bye."),

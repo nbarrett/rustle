@@ -127,7 +127,9 @@ impl FrontApp {
 
     pub fn is_microsoft_teams(&self) -> bool {
         self.name.eq_ignore_ascii_case("microsoft teams")
-            || self.name.eq_ignore_ascii_case("microsoft teams (work or school)")
+            || self
+                .name
+                .eq_ignore_ascii_case("microsoft teams (work or school)")
             || self.bundle.as_deref().is_some_and(|bundle| {
                 bundle.eq_ignore_ascii_case("com.microsoft.teams2")
                     || bundle.eq_ignore_ascii_case("com.microsoft.teams")

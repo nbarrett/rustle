@@ -5,6 +5,7 @@ pub mod hotkey;
 pub mod hud_placement;
 pub mod insertion;
 pub mod install_location;
+pub mod spoken_endings;
 
 #[cfg(feature = "runtime")]
 pub mod audio;

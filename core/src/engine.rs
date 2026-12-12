@@ -28,15 +28,21 @@ use crate::insertion::{
     plan_insertion_for_caret, plan_insertion_without_caret_context,
     prepare_transcript_for_insertion, InsertionPlan,
 };
+use crate::spoken_endings::{
+    voiced_seconds_in_the_clip, without_whisper_endings_invented_over_silence, EndingVerdict,
+    TimedWord,
+};
 use crate::transcribe::{
     final_pass_only_extends_the_spoken_words, final_pass_threw_away_the_spoken_words,
     transcript_has_punctuation_standing_in_for_a_word, transcript_is_a_whisper_blank_phrase,
-    transcript_is_only_a_whisper_outro, transcript_is_only_thanks, WhisperTranscriber,
+    transcript_is_only_a_whisper_outro, transcript_is_only_thanks, TimedTranscript,
+    WhisperTranscriber,
 };
 use crate::transcript::{
-    live_preview_only_adds_a_whisper_outro, without_leading_whisper_punctuation,
-    without_stray_punctuation_after_a_finished_sentence, without_trailing_whisper_outros,
-    without_whisper_silence_ellipses, without_words_whisper_invented_before_the_live_text,
+    live_preview_only_adds_a_whisper_outro, live_words_before_where_the_final_pass_starts,
+    without_a_lowercase_fragment_after_the_last_sentence, without_leading_whisper_punctuation,
+    without_stray_punctuation_after_a_finished_sentence, without_whisper_silence_ellipses,
+    without_words_whisper_invented_before_the_live_text,
 };
 use crate::uk_english::apply_locale_english_spelling;
 
@@ -854,15 +860,20 @@ fn transcribe_captured_samples(
         return None;
     }
     let audio = audio_for_whisper(captured, sample_rate, channels);
-    let transcript = transcriber.transcribe_the_whole_clip(&audio).ok()?;
-    let regional = apply_locale_english_spelling(transcript.trim());
+    let transcript = transcriber
+        .transcribe_the_whole_clip_with_word_timings(&audio)
+        .ok()?;
+    let regional = apply_locale_english_spelling(transcript.text.trim());
     let corrected = apply_corrections(&regional, corrections);
     let trimmed = corrected.trim();
     if trimmed.is_empty() || transcript_is_a_whisper_blank_phrase(trimmed) {
         return None;
     }
-    let shown = without_leading_whisper_punctuation(&without_trailing_whisper_outros(
+    let shown = without_leading_whisper_punctuation(&without_endings_whisper_invented(
         &without_whisper_silence_ellipses(trimmed),
+        &transcript.words,
+        &audio,
+        "live",
     ));
     if shown.is_empty() || transcript_is_a_whisper_blank_phrase(&shown) {
         return None;
@@ -875,35 +886,105 @@ fn transcribe_retrying_with_beam_search_trimmed_to_the_live_text(
     transcriber: &WhisperTranscriber,
     audio: &[f32],
     heard: &str,
-) -> Result<String> {
-    let greedy = transcriber.transcribe_the_whole_clip(audio)?;
+) -> Result<TimedTranscript> {
+    let greedy = transcriber.transcribe_the_whole_clip_with_word_timings(audio)?;
     let greedy_without_leading_dot = without_stray_punctuation_after_a_finished_sentence(
-        &without_leading_whisper_punctuation(&greedy),
+        &without_leading_whisper_punctuation(&greedy.text),
     );
     if !transcript_has_punctuation_standing_in_for_a_word(&greedy_without_leading_dot)
         && !greedy_without_leading_dot.trim().is_empty()
     {
-        return Ok(greedy_without_leading_dot);
+        return Ok(TimedTranscript {
+            text: greedy_without_leading_dot,
+            words: greedy.words,
+        });
     }
-    let beam = transcriber.transcribe_the_whole_clip_with_beam_search(audio)?;
+    let beam = transcriber.transcribe_the_whole_clip_with_beam_search_and_word_timings(audio)?;
     let beam_trimmed = without_stray_punctuation_after_a_finished_sentence(
-        &without_words_whisper_invented_before_the_live_text(&beam, heard),
+        &without_words_whisper_invented_before_the_live_text(&beam.text, heard),
     );
     let beam_is_usable = !beam_trimmed.trim().is_empty()
         && !transcript_has_punctuation_standing_in_for_a_word(&beam_trimmed)
         && !transcript_is_a_whisper_blank_phrase(beam_trimmed.trim());
     write_engine_log(&format!(
         "greedy pass left punctuation for a word greedy={:?} beam={:?} trimmed={:?} used={}",
-        greedy.trim(),
-        beam.trim(),
+        greedy.text.trim(),
+        beam.text.trim(),
         beam_trimmed.trim(),
         if beam_is_usable { "beam" } else { "live" }
     ));
     Ok(if beam_is_usable {
-        beam_trimmed
+        TimedTranscript {
+            text: beam_trimmed,
+            words: beam.words,
+        }
     } else {
-        String::new()
+        TimedTranscript::default()
     })
+}
+
+const VOICED_SECONDS_PER_WORD_THAT_MEAN_WHISPER_DROPPED_WORDS: f32 = 0.6;
+
+fn with_live_words_the_final_pass_dropped(
+    spoken: &str,
+    heard: &str,
+    voiced_seconds_in_the_clip: f32,
+) -> String {
+    let final_word_count = spoken_word_count(spoken);
+    if final_word_count == 0
+        || voiced_seconds_in_the_clip / (final_word_count as f32)
+            < VOICED_SECONDS_PER_WORD_THAT_MEAN_WHISPER_DROPPED_WORDS
+    {
+        return spoken.to_string();
+    }
+    match live_words_before_where_the_final_pass_starts(heard, spoken) {
+        Some(dropped) => {
+            write_engine_log(&format!(
+                "final pass dropped words voiced_seconds={voiced_seconds_in_the_clip:.2} final_words={final_word_count} restored={dropped:?}"
+            ));
+            format!("{} {}", dropped.trim_end(), spoken.trim_start())
+        }
+        None if spoken_word_count(heard) > final_word_count => {
+            write_engine_log(&format!(
+                "final pass dropped words voiced_seconds={voiced_seconds_in_the_clip:.2} final_words={final_word_count} used live transcript"
+            ));
+            heard.to_string()
+        }
+        None => spoken.to_string(),
+    }
+}
+
+fn without_endings_whisper_invented(
+    text: &str,
+    words: &[TimedWord],
+    whisper_audio: &[f32],
+    pass_name: &str,
+) -> String {
+    let judged = without_whisper_endings_invented_over_silence(
+        text,
+        words,
+        whisper_audio,
+        WHISPER_SAMPLE_RATE,
+    );
+    for judgement in &judged.judgements {
+        let decision = match judgement.verdict {
+            EndingVerdict::SpokenOverVoice => "kept spoken",
+            EndingVerdict::InventedOverSilence => "removed invented",
+            EndingVerdict::KeptWithoutReliableTimings => "kept without reliable timings",
+        };
+        write_engine_log(&format!(
+            "{pass_name} ending {decision} ending={:?} voiced_seconds={:.2} voiced_fraction={:.2}",
+            judgement.ending, judgement.voiced_seconds, judgement.voiced_fraction
+        ));
+    }
+    let without_fragment = without_a_lowercase_fragment_after_the_last_sentence(&judged.text);
+    if without_fragment != judged.text.trim_end() {
+        write_engine_log(&format!(
+            "{pass_name} removed lowercase fragment from={:?} to={:?}",
+            judged.text, without_fragment
+        ));
+    }
+    without_fragment
 }
 
 fn transcript_looks_cut_short(text: &str) -> bool {
@@ -1009,10 +1090,13 @@ fn transcribe_and_type(
         &heard,
     )?;
     drop(transcriber);
-    let regional = apply_locale_english_spelling(raw_transcript.trim());
+    let regional = apply_locale_english_spelling(raw_transcript.text.trim());
     let corrected = apply_corrections(&regional, &config.corrections);
-    let spoken = without_leading_whisper_punctuation(&without_trailing_whisper_outros(
+    let spoken = without_leading_whisper_punctuation(&without_endings_whisper_invented(
         &without_whisper_silence_ellipses(corrected.trim()),
+        &raw_transcript.words,
+        audio_without_trailing_silence,
+        "final",
     ));
     write_engine_log(&format!(
         "final pass chars={} live chars={} typed chars={}",
@@ -1033,7 +1117,17 @@ fn transcribe_and_type(
         return Ok(());
     }
 
+    let final_pass = spoken.clone();
     let spoken = transcript_to_type_after_release(&typed_so_far, &heard, &spoken);
+    let spoken = if typed_so_far.is_empty() && spoken == final_pass {
+        with_live_words_the_final_pass_dropped(
+            &spoken,
+            &heard,
+            voiced_seconds_in_the_clip(audio_without_trailing_silence, WHISPER_SAMPLE_RATE),
+        )
+    } else {
+        spoken
+    };
     if should_skip_typing(&audio, &spoken) {
         write_engine_log(&format!(
             "transcript discarded spoken={spoken:?} rms={} samples={}",
@@ -1543,6 +1637,24 @@ fn ensure_model_loaded(
 mod tests {
 
     #[test]
+    fn live_words_are_restored_when_the_final_pass_dropped_most_of_the_speech() {
+        let heard =
+            "is now the wrong name for a sub-tab that contains this information. Make it one";
+        assert_eq!(
+            with_live_words_the_final_pass_dropped("Make it Ronseal, please.", heard, 4.46),
+            "is now the wrong name for a sub-tab that contains this information. Make it Ronseal, please."
+        );
+        assert_eq!(
+            with_live_words_the_final_pass_dropped("Make it Ronseal, please.", heard, 1.2),
+            "Make it Ronseal, please."
+        );
+        assert_eq!(
+            with_live_words_the_final_pass_dropped("Please.", "Change the tab name now", 3.0),
+            "Change the tab name now"
+        );
+    }
+
+    #[test]
     fn a_freshly_used_microphone_stays_open_for_the_whole_idle_period() {
         let now = std::time::Instant::now();
         assert_eq!(
@@ -1572,7 +1684,7 @@ mod tests {
     use super::{
         live_transcript_should_be_typed, should_skip_typing, transcript_looks_cut_short,
         transcript_looks_unfinished, transcript_to_type_after_release,
-        without_whisper_silence_ellipses,
+        with_live_words_the_final_pass_dropped, without_whisper_silence_ellipses,
     };
 
     use crate::insertion::{

@@ -835,10 +835,22 @@ function statusSnippet(text: string | undefined): string {
   return `${trimmed.slice(0, 36)}…`;
 }
 
+const ACCESSIBILITY_PROBLEM_WORDS = [
+  "accessibility",
+  "insert",
+  "paste",
+  "keystroke",
+  "permission",
+  "not allowed",
+  "not permitted",
+  "trusted",
+  "system events",
+];
+
 function insertBannerAction(message: string): {
   label: string;
   pane: PermissionPane;
-} {
+} | undefined {
   const lower = message.toLowerCase();
   if (
     lower.includes("microphone") ||
@@ -850,6 +862,9 @@ function insertBannerAction(message: string): {
   }
   if (lower.includes("input monitoring")) {
     return { label: "Open Input Monitoring settings", pane: "listen" };
+  }
+  if (!ACCESSIBILITY_PROBLEM_WORDS.some((word) => lower.includes(word))) {
+    return undefined;
   }
   if (platformName === "windows") {
     return { label: "Open microphone settings", pane: "microphone" };
@@ -863,8 +878,11 @@ function setInsertNote(text: string | undefined): void {
   elements.insertBanner.hidden = message === "";
   if (message !== "") {
     const action = insertBannerAction(message);
-    elements.openAccessibility.textContent = action.label;
-    insertBannerPane = action.pane;
+    elements.openAccessibility.hidden = action === undefined;
+    if (action !== undefined) {
+      elements.openAccessibility.textContent = action.label;
+      insertBannerPane = action.pane;
+    }
   }
 
 }
