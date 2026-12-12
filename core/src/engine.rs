@@ -39,7 +39,8 @@ use crate::transcribe::{
     WhisperTranscriber,
 };
 use crate::transcript::{
-    live_preview_only_adds_a_whisper_outro, live_words_before_where_the_final_pass_starts,
+    live_preview_only_adds_a_whisper_outro, live_text_only_adds_outros_interrupted_by_digits,
+    live_words_before_where_the_final_pass_starts,
     without_a_lowercase_fragment_after_the_last_sentence, without_leading_whisper_punctuation,
     without_stray_punctuation_after_a_finished_sentence, without_whisper_silence_ellipses,
     without_words_whisper_invented_before_the_live_text,
@@ -944,7 +945,9 @@ fn with_live_words_the_final_pass_dropped(
             ));
             format!("{} {}", dropped.trim_end(), spoken.trim_start())
         }
-        None if spoken_word_count(heard) > final_word_count => {
+        None if spoken_word_count(heard) > final_word_count
+            && !live_text_only_adds_outros_interrupted_by_digits(spoken, heard) =>
+        {
             write_engine_log(&format!(
                 "final pass dropped words voiced_seconds={voiced_seconds_in_the_clip:.2} final_words={final_word_count} used live transcript"
             ));
@@ -1635,6 +1638,35 @@ fn ensure_model_loaded(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_clean_final_pass_beats_live_text_that_only_adds_thanks_broken_up_by_digits() {
+        let spoken = "Whatever you do, don't give in.";
+        for heard in [
+            "Whatever you do, don't give in. Thank you. 1 . Thank you",
+            "Whatever you do, don't give in. 1 Thank you.",
+        ] {
+            assert_eq!(transcript_to_type_after_release("", heard, spoken), spoken);
+            assert_eq!(
+                with_live_words_the_final_pass_dropped(spoken, heard, 6.0),
+                spoken
+            );
+        }
+    }
+
+    #[test]
+    fn live_text_with_real_extra_words_still_beats_a_shorter_final_pass() {
+        for heard in [
+            "Meet me at platform 5",
+            "Meet me at platform 5, thank you, and bring 2 tickets",
+            "Meet me at platform thank you 5",
+        ] {
+            assert_eq!(
+                transcript_to_type_after_release("", heard, "Meet me at platform"),
+                heard
+            );
+        }
+    }
 
     #[test]
     fn live_words_are_restored_when_the_final_pass_dropped_most_of_the_speech() {

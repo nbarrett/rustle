@@ -127,7 +127,9 @@ pub fn final_pass_threw_away_the_spoken_words(live: &str, spoken: &str) -> bool 
     if transcript_is_only_a_whisper_outro(spoken) && spoken_words != live_words {
         return true;
     }
-    live_words.starts_with(&spoken_words) && live_words.len() > spoken_words.len()
+    live_words.starts_with(&spoken_words)
+        && live_words.len() > spoken_words.len()
+        && !live_text_only_adds_outros_interrupted_by_digits(spoken, live)
 }
 
 const WORDS_THAT_MUST_MATCH_WHERE_THE_FINAL_PASS_STARTS: usize = 2;
@@ -223,16 +225,41 @@ fn trailing_outro_has_a_leading_digit(words: &str) -> bool {
 }
 
 pub fn live_preview_only_adds_a_whisper_outro(previous: &str, next: &str) -> bool {
-    let previous_words = normalised_transcript_words(previous);
-    let next_words = normalised_transcript_words(next);
-    if previous_words.is_empty() || !next_words.starts_with(&previous_words) {
-        return false;
+    words_added_after(previous, next).is_some_and(|extra| {
+        transcript_is_a_trailing_whisper_outro(&extra)
+            || words_are_whisper_outros_interrupted_by_single_digits(&extra)
+    })
+}
+
+pub fn live_text_only_adds_outros_interrupted_by_digits(spoken: &str, live: &str) -> bool {
+    words_added_after(spoken, live)
+        .is_some_and(|extra| words_are_whisper_outros_interrupted_by_single_digits(&extra))
+}
+
+fn words_added_after(shorter: &str, longer: &str) -> Option<String> {
+    let shorter_words = normalised_transcript_words(shorter);
+    let longer_words = normalised_transcript_words(longer);
+    if shorter_words.is_empty() {
+        return None;
     }
-    let extra = next_words
-        .strip_prefix(&previous_words)
-        .map(str::trim)
-        .unwrap_or("");
-    !extra.is_empty() && transcript_is_a_trailing_whisper_outro(extra)
+    let extra = longer_words.strip_prefix(&shorter_words)?.trim();
+    (!extra.is_empty()).then(|| extra.to_string())
+}
+
+fn words_are_whisper_outros_interrupted_by_single_digits(words: &str) -> bool {
+    let is_a_single_digit =
+        |word: &str| word.len() == 1 && word.chars().all(|character| character.is_ascii_digit());
+    let has_a_digit = words.split_ascii_whitespace().any(is_a_single_digit);
+    let ends_with_a_digit = words
+        .split_ascii_whitespace()
+        .next_back()
+        .is_some_and(is_a_single_digit);
+    let words_without_digits = words
+        .split_ascii_whitespace()
+        .filter(|word| !is_a_single_digit(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    has_a_digit && !ends_with_a_digit && words_are_only_whisper_outro_phrases(&words_without_digits)
 }
 
 const LONGEST_STRAY_LOWERCASE_FRAGMENT_WORDS: usize = 2;
