@@ -539,14 +539,40 @@ pub fn without_words_whisper_invented_before_the_live_text(beam: &str, heard: &s
     if live_opening.is_empty() {
         return beam_words.join(" ");
     }
-    let speech_starts_at = (0..=MOST_WORDS_WHISPER_INVENTS_BEFORE_THE_SPEECH).find(|&start| {
-        beam_words.len() >= start + live_opening.len()
-            && beam_words[start..start + live_opening.len()]
-                .iter()
-                .map(|word| word_without_case_or_punctuation(word))
-                .eq(live_opening.iter().cloned())
-    });
+    let speech_starts_at = (0..=MOST_WORDS_WHISPER_INVENTS_BEFORE_THE_SPEECH)
+        .find(|&start| beam_words_at_match_the_live_words(&beam_words, start, &live_opening))
+        .or_else(|| {
+            beam_index_where_speech_starts_with_a_differently_spelled_first_word(
+                &beam_words,
+                &live_opening,
+            )
+        });
     beam_words[speech_starts_at.unwrap_or(0)..].join(" ")
+}
+
+fn beam_words_at_match_the_live_words(
+    beam_words: &[&str],
+    start: usize,
+    live_words: &[String],
+) -> bool {
+    beam_words.len() >= start + live_words.len()
+        && beam_words[start..start + live_words.len()]
+            .iter()
+            .map(|word| word_without_case_or_punctuation(word))
+            .eq(live_words.iter().cloned())
+}
+
+fn beam_index_where_speech_starts_with_a_differently_spelled_first_word(
+    beam_words: &[&str],
+    live_opening: &[String],
+) -> Option<usize> {
+    if live_opening.len() < LIVE_WORDS_USED_TO_FIND_WHERE_THE_SPEECH_STARTS {
+        return None;
+    }
+    let live_words_after_the_first = &live_opening[1..];
+    (1..=MOST_WORDS_WHISPER_INVENTS_BEFORE_THE_SPEECH).find(|&start| {
+        beam_words_at_match_the_live_words(beam_words, start + 1, live_words_after_the_first)
+    })
 }
 
 pub fn without_leading_whisper_punctuation(text: &str) -> String {
@@ -679,6 +705,24 @@ mod tests {
                 "Find the session"
             ),
             "Find the session that did this."
+        );
+    }
+
+    #[test]
+    fn a_word_beam_invented_is_dropped_when_beam_and_live_spell_the_first_word_differently() {
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text(
+                "pathological. Okay, so is it just showing what's currently set on the environment? If so, that's fine.",
+                "OK, so is it just showing what's currently set on the environment? If so, that's fine"
+            ),
+            "Okay, so is it just showing what's currently set on the environment? If so, that's fine."
+        );
+        assert_eq!(
+            without_words_whisper_invented_before_the_live_text(
+                "Okay, so is it fine?",
+                "OK, so is it fine"
+            ),
+            "Okay, so is it fine?"
         );
     }
 

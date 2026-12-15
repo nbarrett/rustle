@@ -925,6 +925,7 @@ fn transcribe_retrying_with_beam_search_trimmed_to_the_live_text(
 }
 
 const VOICED_SECONDS_PER_WORD_THAT_MEAN_WHISPER_DROPPED_WORDS: f32 = 0.6;
+const VOICED_SECONDS_PER_WORD_THAT_MEAN_THE_FINAL_PASS_LOST_THE_SPEECH: f32 = 1.5;
 
 fn with_live_words_the_final_pass_dropped(
     spoken: &str,
@@ -946,6 +947,8 @@ fn with_live_words_the_final_pass_dropped(
             format!("{} {}", dropped.trim_end(), spoken.trim_start())
         }
         None if spoken_word_count(heard) > final_word_count
+            && voiced_seconds_in_the_clip / (final_word_count as f32)
+                >= VOICED_SECONDS_PER_WORD_THAT_MEAN_THE_FINAL_PASS_LOST_THE_SPEECH
             && !live_text_only_adds_outros_interrupted_by_digits(spoken, heard) =>
         {
             write_engine_log(&format!(
@@ -1683,6 +1686,14 @@ mod tests {
         assert_eq!(
             with_live_words_the_final_pass_dropped("Please.", "Change the tab name now", 3.0),
             "Change the tab name now"
+        );
+    }
+
+    #[test]
+    fn a_long_single_word_final_pass_beats_unrelated_live_words() {
+        assert_eq!(
+            with_live_words_the_final_pass_dropped("Revoked.", "leave that", 0.68),
+            "Revoked."
         );
     }
 
